@@ -1,0 +1,29 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Agent runtime data (may contain personal conversation)
+history.json
+notes.txt
+.pytest_cache/
+agent.log
+evals/report.json
+
+# RAG：本地模型与向量库（体积大，不入库）
+models/
+data/
+.env
+
+# Web 服务的会话历史
+sessions/
+
+# 个人学习笔记（本地 RAG 可用，但不入库）
+knowledge/personal/
+

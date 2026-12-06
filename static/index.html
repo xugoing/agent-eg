@@ -1,0 +1,618 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>agent-eg</title>
+  <style>
+    :root {
+      --bg: #f7f7f8;
+      --panel: #ffffff;
+      --sidebar: #1f2430;
+      --sidebar-text: #c9d1d9;
+      --accent: #2f6feb;
+      --border: #e3e5e8;
+      --muted: #6b7280;
+      --user-bubble: #2f6feb;
+      --bot-bubble: #ffffff;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: #111827;
+      display: flex;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    /* ---------- 左侧：会话列表 ---------- */
+    aside {
+      width: 260px;
+      background: var(--sidebar);
+      color: var(--sidebar-text);
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 0;
+    }
+    aside header {
+      padding: 16px;
+      font-weight: 600;
+      font-size: 15px;
+      border-bottom: 1px solid rgba(255,255,255,.08);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    #new-btn {
+      background: var(--accent);
+      color: #fff;
+      border: 0;
+      border-radius: 6px;
+      padding: 6px 10px;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    #new-btn:hover { filter: brightness(1.1); }
+    #session-list { list-style: none; margin: 0; padding: 8px; overflow-y: auto; flex: 1; }
+    #session-list li {
+      padding: 10px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+      margin-bottom: 4px;
+      font-size: 13px;
+      line-height: 1.4;
+    }
+    #session-list li:hover { background: rgba(255,255,255,.06); }
+    #session-list li.active { background: rgba(47,111,235,.25); }
+    #session-list .sid { font-size: 11px; opacity: .5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .empty { padding: 16px; font-size: 12px; opacity: .5; }
+
+    /* 会话项：第一行「名字 + 操作按钮」，第二行预览与时间 */
+    #session-list .item-head { display: flex; align-items: center; gap: 6px; }
+    #session-list .name {
+      flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+      white-space: nowrap; font-weight: 500;
+    }
+    #session-list .actions { display: none; gap: 2px; flex-shrink: 0; }
+    #session-list li:hover .actions,
+    #session-list li.active .actions { display: flex; }
+    #session-list .act-btn {
+      background: transparent; border: 0; color: var(--sidebar-text);
+      opacity: .55; cursor: pointer; font-size: 14px; line-height: 1;
+      padding: 2px 5px; border-radius: 4px;
+    }
+    #session-list .act-btn:hover { opacity: 1; background: rgba(255,255,255,.14); }
+    #session-list .act-btn.danger:hover { background: rgba(239,68,68,.35); }
+    #session-list .rename-input {
+      flex: 1; min-width: 0; background: rgba(255,255,255,.1);
+      border: 1px solid var(--accent); color: #fff; border-radius: 4px;
+      padding: 3px 6px; font: inherit; font-size: 13px; outline: none;
+    }
+
+    /* ---------- 右侧：聊天区 ---------- */
+    main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+    main header {
+      padding: 14px 20px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      font-size: 14px;
+      color: var(--muted);
+    }
+    #chat {
+      flex: 1;
+      overflow-y: auto;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .row { display: flex; }
+    .row.user { justify-content: flex-end; }
+    .bubble {
+      max-width: min(720px, 80%);
+      padding: 12px 14px;
+      border-radius: 12px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      line-height: 1.65;
+      font-size: 14px;
+      border: 1px solid var(--border);
+      background: var(--bot-bubble);
+    }
+    .row.user .bubble {
+      background: var(--user-bubble);
+      color: #fff;
+      border-color: transparent;
+      border-bottom-right-radius: 4px;
+    }
+    .row.bot .bubble { border-bottom-left-radius: 4px; }
+    .bubble.error { border-color: #fca5a5; color: #b91c1c; background: #fef2f2; }
+
+    /* 确认卡片 */
+    .confirm-card {
+      margin-top: 10px;
+      padding: 12px;
+      border: 1px solid #f0c36d;
+      background: #fffaeb;
+      border-radius: 8px;
+      font-size: 13px;
+    }
+    .confirm-card .title { font-weight: 600; margin-bottom: 6px; }
+    .confirm-card code {
+      display: block;
+      background: #fff;
+      border: 1px solid #f0c36d;
+      border-radius: 4px;
+      padding: 6px 8px;
+      margin: 6px 0 10px;
+      font-size: 12px;
+      overflow-x: auto;
+      white-space: pre-wrap;
+    }
+    .confirm-card button {
+      border: 0;
+      border-radius: 6px;
+      padding: 7px 14px;
+      cursor: pointer;
+      font-size: 13px;
+      margin-right: 8px;
+    }
+    .approve { background: #16a34a; color: #fff; }
+    .reject { background: #e5e7eb; color: #111827; }
+    .confirm-card .done { color: var(--muted); }
+
+    /* 输入区 */
+    footer {
+      padding: 14px 20px;
+      background: var(--panel);
+      border-top: 1px solid var(--border);
+      display: flex;
+      gap: 10px;
+    }
+    #input {
+      flex: 1;
+      resize: none;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      font: inherit;
+      font-size: 14px;
+      outline: none;
+      max-height: 140px;
+      min-height: 48px;
+    }
+    #input:focus { border-color: var(--accent); }
+    #send {
+      background: var(--accent);
+      color: #fff;
+      border: 0;
+      border-radius: 10px;
+      padding: 0 20px;
+      cursor: pointer;
+      font-size: 14px;
+    }
+    #send:disabled { opacity: .5; cursor: not-allowed; }
+    .spinner::after {
+      content: "▍";
+      animation: blink 1s step-start infinite;
+    }
+    @keyframes blink { 50% { opacity: 0; } }
+  </style>
+</head>
+<body>
+  <aside>
+    <header>
+      <span>agent-eg</span>
+      <button id="new-btn">新会话</button>
+    </header>
+    <ul id="session-list"></ul>
+  </aside>
+
+  <main>
+    <header id="session-title">未选择会话</header>
+    <div id="chat">
+      <div class="empty-tip" style="color:#9ca3af;font-size:13px">
+        发一条消息开始对话。试试：「这个项目有哪些工具？」或「记一下：明天交报告」
+      </div>
+    </div>
+    <footer>
+      <textarea id="input" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
+      <button id="send">发送</button>
+    </footer>
+  </main>
+
+<script>
+// ============================================================
+// 状态
+// ============================================================
+const state = {
+  sessionId: localStorage.getItem("agent-session") || null,
+  sending: false,
+  names: {},       // session_id -> 名字（来自 /sessions，供标题栏用）
+  renaming: null,  // 正在重命名的 session_id；null 表示没有
+};
+
+const $ = (sel) => document.querySelector(sel);
+const chatEl = $("#chat");
+const listEl = $("#session-list");
+const inputEl = $("#input");
+const sendBtn = $("#send");
+
+// ============================================================
+// 工具函数
+// ============================================================
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function scrollToBottom() {
+  chatEl.scrollTop = chatEl.scrollHeight;
+}
+
+function clearChat() {
+  chatEl.replaceChildren();
+}
+
+function addMessage(role, text) {
+  // 每条消息放进一个横向容器，方便用户消息靠右
+  const row = el("div", `row ${role === "user" ? "user" : "bot"}`);
+  const bubble = el("div", "bubble");
+  bubble.textContent = text;
+  row.appendChild(bubble);
+  chatEl.appendChild(row);
+  scrollToBottom();
+  return bubble;
+}
+
+function setSending(flag) {
+  state.sending = flag;
+  sendBtn.disabled = flag;
+  inputEl.disabled = flag;
+}
+
+// ============================================================
+// 会话列表
+// ============================================================
+async function refreshSessions() {
+  try {
+    const res = await fetch("/sessions");
+    const list = await res.json();
+
+    // 最近更新的排前面（后端按 mtime 给 updated_at）
+    list.sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1));
+
+    // 缓存名字，供标题栏和删除确认用
+    state.names = {};
+    for (const s of list) state.names[s.id] = s.name;
+
+    // 当前会话的名字变了（比如 AI 异步起名回来了），同步标题栏
+    if (state.sessionId && state.names[state.sessionId]) {
+      $("#session-title").textContent = state.names[state.sessionId];
+    }
+
+    listEl.replaceChildren();
+    if (!list.length) {
+      listEl.appendChild(el("div", "empty", "还没有历史会话"));
+      return;
+    }
+
+    for (const s of list) {
+      const li = el("li");
+      if (s.id === state.sessionId) li.classList.add("active");
+
+      const head = el("div", "item-head");
+
+      if (state.renaming === s.id) {
+        // ---- 内联重命名输入框 ----
+        const input = document.createElement("input");
+        input.className = "rename-input";
+        input.value = s.name || s.preview || "";
+        input.maxLength = 40;
+
+        let finished = false;   // 防止 Enter 之后 blur 又提交一次
+        const commit = async () => {
+          if (finished) return;
+          finished = true;
+          const name = input.value.trim();
+          state.renaming = null;
+          if (name && name !== s.name) {
+            try {
+              await fetch(`/sessions/${encodeURIComponent(s.id)}`, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ name }),
+              });
+            } catch (e) {
+              console.error("重命名失败", e);
+            }
+          }
+          refreshSessions();
+        };
+
+        input.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") { e.preventDefault(); commit(); }
+          else if (e.key === "Escape") {
+            finished = true;
+            state.renaming = null;
+            refreshSessions();
+          }
+        });
+        input.addEventListener("blur", commit);
+        input.addEventListener("click", (e) => e.stopPropagation());
+        head.appendChild(input);
+        setTimeout(() => { input.focus(); input.select(); }, 0);
+      } else {
+        // ---- 名字（没有就退回预览） ----
+        head.appendChild(el("span", "name", s.name || s.preview || "（空会话）"));
+      }
+
+      // ---- 操作按钮 ----
+      const actions = el("div", "actions");
+
+      const renameBtn = el("button", "act-btn", "✎");
+      renameBtn.title = "重命名";
+      renameBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (state.sending) return;
+        state.renaming = s.id;
+        refreshSessions();
+      });
+
+      const delBtn = el("button", "act-btn danger", "×");
+      delBtn.title = "删除";
+      delBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        deleteSession(s.id);
+      });
+
+      actions.appendChild(renameBtn);
+      actions.appendChild(delBtn);
+      head.appendChild(actions);
+
+      li.appendChild(head);
+
+      const time = (s.updated_at || "").slice(5, 16);
+      const sub = s.name && s.preview ? `${s.preview} · ${time}` : time;
+      li.appendChild(el("div", "sid", sub));
+
+      li.addEventListener("click", () => {
+        if (state.renaming === s.id) return;   // 正在改名，别切走
+        openSession(s.id);
+      });
+      listEl.appendChild(li);
+    }
+  } catch (e) {
+    console.error("加载会话列表失败", e);
+  }
+}
+
+
+async function deleteSession(id) {
+  if (state.sending) return;   // 正在回复时不让删，避免后台线程还在写
+  const label = state.names[id] || "这个会话";
+  if (!window.confirm(`删除「${label}」？此操作不可撤销。`)) return;
+
+  try {
+    const res = await fetch(`/sessions/${encodeURIComponent(id)}`, { method: "DELETE" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+    if (state.sessionId === id) {
+      // 删的正是当前会话：清空并开一个新的
+      state.sessionId = null;
+      localStorage.removeItem("agent-session");
+      newSession();
+    } else {
+      refreshSessions();
+    }
+  } catch (e) {
+    alert(`删除失败：${e.message}`);
+  }
+}
+
+
+// AI 起名是异步的：发完 done 后轮询几次，名字一出现就刷新并停止
+function pollTitle(sessionId) {
+  let tries = 0;
+  const tick = async () => {
+    if (tries++ >= 8) return;
+    await refreshSessions();
+    if (state.names[sessionId]) return;   // 名字已到，收工
+    setTimeout(tick, 700);
+  };
+  setTimeout(tick, 600);
+}
+
+async function openSession(id) {
+  if (state.sending) return;
+  state.sessionId = id;
+  localStorage.setItem("agent-session", id);
+  $("#session-title").textContent = state.names[id] || `会话 ${id.slice(0, 8)}`;
+
+  clearChat();
+  const res = await fetch(`/sessions/${encodeURIComponent(id)}`);
+  const history = await res.json();
+
+  for (const msg of history) {
+    if (msg.content) addMessage(msg.role === "user" ? "user" : "bot", msg.content);
+  }
+  if (!history.length) {
+    chatEl.appendChild(el("div", "empty-tip", "这是一个新会话"));
+  }
+  refreshSessions();
+}
+
+function newSession() {
+  state.sessionId = crypto.randomUUID();
+  localStorage.setItem("agent-session", state.sessionId);
+  $("#session-title").textContent = `新会话`;
+  clearChat();
+  chatEl.appendChild(el("div", "empty-tip", "新会话已创建，发条消息试试"));
+  refreshSessions();
+  inputEl.focus();
+}
+
+// ============================================================
+// SSE 解析
+// ============================================================
+function parseSSE(raw) {
+  let event = "message";
+  const dataLines = [];
+  for (const line of raw.split("\n")) {
+    if (line.startsWith("event:")) event = line.slice(6).trim();
+    else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+  }
+  let data = {};
+  if (dataLines.length) {
+    try { data = JSON.parse(dataLines.join("\n")); } catch (_) { data = {}; }
+  }
+  return { event, data };
+}
+
+// ============================================================
+// 发送消息
+// ============================================================
+async function sendMessage() {
+  const text = inputEl.value.trim();
+  if (!text || state.sending) return;
+
+  if (!state.sessionId) newSession();
+  inputEl.value = "";
+
+  // 发之前判断：这是不是这个会话的第一条消息（后端首条会异步起名）
+  const isFirst = chatEl.querySelectorAll(".row.user").length === 0;
+
+  // 清掉「空会话」提示
+  chatEl.querySelectorAll(".empty-tip").forEach((n) => n.remove());
+
+  addMessage("user", text);
+  const bubble = addMessage("bot", "");
+  bubble.classList.add("spinner");
+
+  setSending(true);
+
+  try {
+    const res = await fetch("/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: state.sessionId, message: text }),
+    });
+
+    if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    // 事件之间用空行分隔，所以要按 "\n\n" 切
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      let idx;
+      while ((idx = buffer.indexOf("\n\n")) !== -1) {
+        const raw = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 2);
+        handleEvent(raw, bubble);
+      }
+    }
+  } catch (e) {
+    bubble.classList.remove("spinner");
+    bubble.classList.add("error");
+    bubble.textContent = `出错了：${e.message}`;
+  } finally {
+    bubble.classList.remove("spinner");
+    setSending(false);
+    if (isFirst) pollTitle(state.sessionId);   // 等 AI 起名回来再刷新
+    else refreshSessions();
+    inputEl.focus();
+  }
+}
+
+function handleEvent(raw, bubble) {
+  const { event, data } = parseSSE(raw);
+
+  if (event === "text") {
+    bubble.classList.remove("spinner");
+    bubble.textContent += data.text;
+    scrollToBottom();
+  } else if (event === "confirm") {
+    bubble.classList.remove("spinner");
+    renderConfirm(bubble, data);
+  } else if (event === "error") {
+    bubble.classList.add("error");
+    bubble.textContent = `出错了：${data.message || "未知错误"}`;
+  } else if (event === "done") {
+    bubble.classList.remove("spinner");
+    if (!bubble.textContent) bubble.textContent = "（没有返回内容）";
+  }
+}
+
+// ============================================================
+// 确认卡片
+// ============================================================
+function renderConfirm(bubble, data) {
+  const card = el("div", "confirm-card");
+  card.appendChild(el("div", "title", "这个操作需要你确认"));
+  const details = `${data.tool}(${JSON.stringify(data.args, null, 2)})`;
+  const code = el("code", "", details);
+  card.appendChild(code);
+
+  const approve = el("button", "approve", "允许");
+  const reject = el("button", "reject", "拒绝");
+  card.appendChild(approve);
+  card.appendChild(reject);
+
+  async function answer(approved) {
+    approve.disabled = true;
+    reject.disabled = true;
+    try {
+      await fetch("/confirm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ request_id: data.request_id, approved }),
+      });
+      card.querySelector(".title").textContent = approved ? "已允许" : "已拒绝";
+      approve.remove();
+      reject.remove();
+    } catch (e) {
+      card.appendChild(el("div", "done", `确认失败：${e.message}`));
+    }
+  }
+
+  approve.addEventListener("click", () => answer(true));
+  reject.addEventListener("click", () => answer(false));
+
+  bubble.appendChild(card);
+  scrollToBottom();
+}
+
+// ============================================================
+// 事件绑定
+// ============================================================
+sendBtn.addEventListener("click", sendMessage);
+inputEl.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    sendMessage();
+  }
+});
+$("#new-btn").addEventListener("click", newSession);
+
+// 初始化：恢复上次会话或新建
+(async function init() {
+  await refreshSessions();
+  if (state.sessionId) {
+    await openSession(state.sessionId);
+  } else {
+    newSession();
+  }
+})();
+</script>
+</body>
+</html>

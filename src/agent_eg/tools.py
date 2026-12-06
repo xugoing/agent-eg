@@ -1,0 +1,303 @@
+import inspect
+import os
+import time
+from typing import Annotated, get_args, get_origin, get_type_hints
+
+import requests
+from bs4 import BeautifulSoup
+
+from agent_eg.retry import retry
+from agent_eg import rag
+
+import xml.etree.ElementTree as ET
+
+_TYPE_MAP = {str: "string", int: "integer", float: "number", bool: "boolean"}
+
+_TOOL_REGISTRY = {}
+
+NOTES_FILE = "notes.txt"
+
+GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
+FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+LOCATION_URL = "https://ipinfo.io/json"
+SEARCH_URL = "https://www.so.com/s"
+DANGEROUS_TOOLS = {"save_notes"} 
+
+# Open-Meteo 返回的 weather_code 是 WMO 天气代码，这里翻成中文
+_WEATHER_CODES = {
+    0: "晴",
+    1: "基本晴朗",
+    2: "局部多云",
+    3: "阴天",
+    45: "雾",
+    48: "雾凇",
+    51: "小毛毛雨",
+    53: "毛毛雨",
+    55: "强毛毛雨",
+    61: "小雨",
+    63: "中雨",
+    65: "大雨",
+    71: "小雪",
+    73: "中雪",
+    75: "大雪",
+    80: "阵雨",
+    81: "强阵雨",
+    82: "暴雨",
+    95: "雷暴",
+    96: "雷暴伴小冰雹",
+    99: "强雷暴伴大冰雹",
+}
+
+
+def _build_parameters(func) -> dict:
+    """从函数签名生成 JSON Schema 的 parameters 部分"""
+    sig = inspect.signature(func)  ## 获取函数签名
+    hints = get_type_hints(func, include_extras=True)
+
+    properties = {}
+    required = []
+
+    for name, param in sig.parameters.items():
+        annotation = hints.get(name, str)
+        description = None
+        if get_origin(annotation) is Annotated:
+            base_type, description = get_args(annotation)
+            annotation = base_type
+
+        properties[name] = {"type": _TYPE_MAP.get(annotation, "string")}
+        if description:
+            properties[name]["description"] = description
+
+        if param.default is inspect.Parameter.empty:
+            required.append(name)
+
+    return {"type": "object", "properties": properties, "required": required}
+
+
+def _weather_text(code: int) -> str:
+    """把天气代码翻译成中文，没收录的代码也能兜住"""
+    return _WEATHER_CODES.get(code, f"天气代码{code}")
+
+
+def tool(func):
+    _TOOL_REGISTRY[func.__name__] = {
+        "func": func,
+        "schema": {
+            "type": "function",
+            "function": {
+                "name": func.__name__,
+                "description": (func.__doc__ or "").strip(),
+                "parameters": _build_parameters(func),
+            },
+        },
+    }
+    return func
+
+
+@tool
+def calculator(expression: Annotated[str, "表达式，如 1+1"]) -> str:
+    """
+    计算表达式，失败时返回错误信息；
+    表达式过于简单时不要使用。
+    """
+    try:
+        res = eval(expression, {"__builtins__": {}}, {})
+        return str(res)
+    except Exception:
+        return f"无法计算表达式：{expression}"
+
+
+@tool
+def get_current_time() -> str:
+    """获取当前时间，格式为%Y-%m-%d %H:%M:%S。只在用户询问时间时使用。"""
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
+
+
+@tool
+def save_notes(content: Annotated[str, "需要追加的笔记内容"]) -> str:
+    """把内容直接追加到笔记文件并返回保存结果。不需要事先查询时间，也不需要先读取旧笔记。"""
+    with open(NOTES_FILE, "a", encoding="utf-8") as f:
+        f.write(f"{content}\n")
+    return "保存成功"
+
+
+@tool
+def read_notes() -> str:
+    """读取笔记文件内容。只在用户想查看已有笔记时使用。"""
+    if os.path.exists(NOTES_FILE):
+        with open(NOTES_FILE, "r", encoding="utf-8") as f:
+            content = f.read()
+            if content.strip():
+                return content
+            else:
+                return "没有笔记"
+    else:
+        return "还没有任何笔记"
+
+
+@tool
+def fetch_webpage(url: Annotated[str, "网页地址，当地址以 http:// 或 https:// 开头时使用"]) -> str:
+    """抓取指定网页的正文文字。"""
+    try:
+        resp = retry(
+            requests.get, url, timeout=10, headers={"User-Agent": "Mozilla/5.0"}
+        )
+        resp.raise_for_status()  # 404/500 时抛异常
+
+        resp.encoding = resp.apparent_encoding
+
+        soup = BeautifulSoup(resp.text, "html.parser")
+        for tag in soup(["script", "style"]):
+            tag.decompose()  # 删掉脚本和样式，它们不是正文
+        text = soup.get_text(separator="\n", strip=True)
+
+        return text[:4000]
+    except Exception as e:
+        return f"抓取失败:{e}"
+
+
+@tool
+def get_weather(city: Annotated[str, "城市名，英文写法，例如Beijing"]) -> str:
+    """查询指定城市当前时间的当前天气，用户说中文城市名时请自行翻译成英文再查询。"""
+    try:
+        # 1. 城市名 -> 经纬度
+        geo = retry(
+            requests.get,
+            GEOCODING_URL,
+            params={"name": city, "count": 1, "language": "en"},
+            timeout=10,
+        ).json()
+
+        # 2. 没有 results 说明没查到，返回友好提示而不是报错
+        results = geo.get("results")
+        if not results:
+            return f"没找到城市「{city}」，请用英文名试试（比如 Beijing）"
+
+        # 3. 取最匹配的第一个结果
+        place = results[0]
+        lat = place["latitude"]
+        lon = place["longitude"]
+        name = place["name"]
+        country = place.get("country", "")
+
+        # 4. 经纬度 -> 当前天气
+        weather = retry(
+            requests.get,
+            FORECAST_URL,
+            params={
+                "latitude": lat,
+                "longitude": lon,
+                "current": "temperature_2m,weather_code,wind_speed_10m",
+            },
+            timeout=10,
+        ).json()
+
+        # 5. 取出三个值
+        current = weather["current"]
+        temperature = current["temperature_2m"]
+        wind = current["wind_speed_10m"]
+        text = _weather_text(current["weather_code"])
+
+        # 6. 拼成一句话还给模型
+        return f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime())}, {name}, {country}: {text}, 温度 {temperature}°C, 风速 {wind} km/h"
+
+    except Exception as e:
+        return f"查询天气失败:{e}"
+
+
+@tool
+def get_location() -> str:
+    """通过公网 IP 估算本机所在地，精度只到城市级"""
+    try:
+        data = retry(requests.get, LOCATION_URL, timeout=10).json()
+
+        city = data.get("city") or "未知城市"
+        region = data.get("region") or ""
+        country = data.get("country") or ""
+        loc = data.get("loc") or ""  # ipinfo 返回形如 "31.8639,117.2808"
+
+        place = ", ".join(part for part in (city, region, country) if part)
+        if loc:
+            return f"{place}（经纬度 {loc}）"
+        return place
+
+    except Exception as e:
+        return f"获取位置失败:{e}"
+
+
+@tool
+def search_web(query: Annotated[str, "需要搜索的信息，输入应尽量整洁"]) -> str:
+    """
+    在互联网上搜索信息。当需要最新信息、用户明确要求搜索、或你不确定答案时使用。
+    当一次搜索足够时不要重复搜索。
+    """
+    try:
+        resp = retry(
+            requests.get,
+            SEARCH_URL,
+            params={"q": query},
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+            timeout=10,
+        )
+        resp.raise_for_status()
+
+        soup = BeautifulSoup(resp.text, "html.parser")
+        lines = []
+
+        for li in soup.select("li.res-list"):
+            a = li.select_one("h3 a")
+            if not a:
+                continue
+
+            title = a.get_text(strip=True)
+            href = a.get("href") or ""
+            desc_el = li.select_one(".res-desc") or li.select_one(".res-rich")
+            desc = desc_el.get_text(" ", strip=True) if desc_el else ""
+
+            lines.append(f"{len(lines) + 1}. {title}\n   {href}\n   {desc[:150]}")
+            if len(lines) >= 5:
+                break
+
+        if not lines:
+            return f"没有搜索到「{query}」结果"
+        return "\n".join(lines)
+    
+    except Exception as e:
+        return f"搜索失败:{e}"
+
+
+@tool
+def search_knowledge(query: Annotated[str, "需要检索的内容"]) -> str:
+    """检索本地知识库。当用户询问项目文档、学习笔记或知识库里的内容、你不确定答案时使用。"""
+    try:
+        results = rag.search(query)
+        if not results:
+            return "知识库里没有找到相关内容"
+        return "\n\n".join(
+            f"[{r['source']}]\n{r['text']}" for r in results
+        )
+    except Exception as e:
+        return f"查询知识库失败:{e}"
+
+
+TOOLS = [entry["schema"] for entry in _TOOL_REGISTRY.values()]
+
+
+def call_tool(name: str, arguments: dict) -> str:
+    if name not in _TOOL_REGISTRY:
+        return f"错误:不存在名为{name}的工具。"
+
+    func = _TOOL_REGISTRY[name]["func"]
+
+    try:
+        result = func(**arguments)
+        return result
+    except TypeError as e:
+        return f"错误：参数不对 —— {e}"
+    except Exception as e:
+        return f"错误:{e}"
+
+
+def list_tools() -> dict:
+    """返回所有已注册工具 {name: {"func", "schema"}}，供外部（如 MCP）使用"""
+    return dict(_TOOL_REGISTRY)
