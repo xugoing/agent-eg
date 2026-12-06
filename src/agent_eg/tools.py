@@ -187,20 +187,32 @@ def get_weather(city: Annotated[str, "城市名，英文写法，例如Beijing"]
             params={
                 "latitude": lat,
                 "longitude": lon,
-                "current": "temperature_2m,weather_code,wind_speed_10m",
+                "daily": "weather_code,temperature_2m_max,temperature_2m_min,"
+                         "wind_speed_10m_max,precipitation_sum",
+                "forecast_days": 5,
+                "timezone": "auto",   
             },
             timeout=10,
         ).json()
 
         # 5. 取出三个值
-        current = weather["current"]
-        temperature = current["temperature_2m"]
-        wind = current["wind_speed_10m"]
-        text = _weather_text(current["weather_code"])
+        daily = weather["daily"]
+        dates = daily["time"]
+        code = daily["weather_code"]
+        t_max = daily["temperature_2m_max"]
+        t_min = daily["temperature_2m_min"]
+        wind = daily["wind_speed_10m_max"]
+        rain = daily["precipitation_sum"]
 
-        # 6. 拼成一句话还给模型
-        return f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime())}, {name}, {country}: {text}, 温度 {temperature}°C, 风速 {wind} km/h"
-
+        lines = [f"{name}, {country} — 今天及未来四天天气："]
+        for i, d in enumerate(dates):
+            lines.append(
+                f"{d}: {_weather_text(code[i])}, "
+                f"{t_min[i]}~{t_max[i]}°C, "
+                f"风速 {wind[i]} km/h, 降水 {rain[i]} mm"
+            )
+            
+        return "\n".join(lines)
     except Exception as e:
         return f"查询天气失败:{e}"
 
