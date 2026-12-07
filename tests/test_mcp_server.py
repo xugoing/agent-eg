@@ -1,18 +1,19 @@
-"""MCP server 的测试：注册 9 个工具 + 通过 MCP 调用 calculator。"""
+"""MCP server 的测试：注册全部工具 + 通过 MCP 调用 calculator。"""
 
 import asyncio
 
-from agent_eg import mcp_server
+from agent_eg import mcp_server, tools
 
 
-def test_registers_nine_tools():
+def test_registers_all_tools():
     tools_list = asyncio.run(mcp_server.server.list_tools())
     names = {t.name for t in tools_list}
 
     assert "calculator" in names
     assert "get_weather" in names
     assert "search_knowledge" in names
-    assert len(names) == 9
+    assert "save_knowledge" in names
+    assert len(names) == len(tools.list_tools())
 
 
 def test_tool_has_description():

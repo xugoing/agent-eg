@@ -3,11 +3,12 @@
 from agent_eg import tools
 
 
-def test_list_tools_returns_nine_tools():
+def test_list_tools_returns_all_tools():
     registered = tools.list_tools()
-    assert len(registered) == 9
+    assert len(registered) == 10
     assert "calculator" in registered
     assert "search_knowledge" in registered
+    assert "save_knowledge" in registered
 
 
 def test_list_tools_returns_copy():

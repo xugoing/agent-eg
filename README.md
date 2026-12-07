@@ -6,7 +6,7 @@
 
 - **CLI**：命令行对话，支持流式输出与跨会话记忆
 - **Web**：FastAPI + SSE，浏览器聊天、多会话持久化、AI 自动起名、重命名与删除、危险操作确认
-- **MCP**：把 9 个工具通过 Model Context Protocol 暴露给 Claude Desktop / Claude Code
+- **MCP**：把 10 个工具通过 Model Context Protocol 暴露给 Claude Desktop / Claude Code
 
 写这个项目的目的是搞懂 Agent 的每一层：模型怎样请求工具、结果怎样回传、流式碎片怎样拼接、
 上下文怎样压缩、检索怎样做出引用、确认机制怎样跨 HTTP 实现。
@@ -23,12 +23,13 @@
 | 上下文压缩 | 超阈值时旧对话摘要 + 最近 8 条原文 |
 | 工具自动注册 | `@tool` 从签名和 docstring 生成 JSON Schema，参数支持 `Annotated` 说明 |
 | 本地知识库 RAG | bge-large-zh 向量检索 + cross-encoder 重排，答案可引用出处 |
+| 知识库自维护 | 内容哈希对账：文档增删改后自动重建索引；AI 可把对话蒸馏成笔记写入知识库 |
 | 联网能力 | 网页抓取、360 搜索、Open-Meteo 天气、IP 定位 |
 | 危险操作确认 | 写类工具执行前询问；无确认通道时默认拒绝（fail-closed） |
 | Web 服务 | FastAPI + SSE 流式、多会话持久化、确认卡片、单文件前端 |
 | 会话管理 | 首轮对话异步生成标题、内联重命名、删除，按修改时间排序 |
-| MCP server | 官方 SDK、stdio transport、9 个工具复用同一注册表 |
-| 工程化 | 三层配置、指数退避重试、结构化日志、106 个单元测试、32 个评测任务 |
+| MCP server | 官方 SDK、stdio transport、10 个工具复用同一注册表 |
+| 工程化 | 三层配置、指数退避重试、结构化日志、127 个单元测试、32 个评测任务 |
 
 ## 架构
 
@@ -49,7 +50,7 @@
               ┌────────────────┼────────────────┐
               ▼                ▼                ▼
         llm.py            tools.py           rag.py
-      流式 + 碎片拼接   9 个工具 + 注册表   检索 + 重排 + chromadb
+      流式 + 碎片拼接   10 个工具 + 注册表  检索 + 重排 + chromadb
               │                │                │
               ▼                ▼                ▼
           DeepSeek        外部 API/本地       bge 模型 + 向量库
@@ -178,18 +179,16 @@ LLM_MODEL=deepseek-v4-pro uv run agent-eg
 | `get_location` | 公网 IP 估算所在城市 | ipinfo.io |
 | `search_web` | 网页搜索（前 5 条标题 + 链接 + 摘要） | 360 结果页 |
 | `search_knowledge` | 本地知识库语义检索，带出处 | bge + chromadb |
+| `save_knowledge` | 把对话蒸馏成笔记写入知识库（需确认） | `knowledge/notes/` |
 
 新增工具只需写一个带 `@tool` 的函数，schema 与两个入口自动同步。
 
 ## 本地知识库（RAG）
 
-1. 把 `.md` / `.txt` 放进 `knowledge/`
+1. 把 `.md` / `.txt` 放进 `knowledge/`（`knowledge/notes/` 放 AI 蒸馏的笔记）
 2. 首次检索时自动建索引（惰性加载模型、惰性建库）
-3. 改了知识库文档后需要重建索引：
-
-```bash
-rm -rf data/chroma
-```
+3. 以后改了文档**不用手动重建**：建库时会记下每个文件内容的 SHA-256 清单，
+   每次检索前对账，增删改都会触发自动重建
 
 流程：Markdown 标题分节 → 递归字符切分 → bge-large-zh 向量化 → chromadb 存储 →
 查询时「向量召回 top 20 → cross-encoder 重排 → top 3」→ 最低分阈值过滤。
@@ -200,7 +199,7 @@ rm -rf data/chroma
 
 ```bash
 # 单元测试（不联网、不花钱；RAG 测试用假模型）
-uv run pytest -q                 # 106 passed
+uv run pytest -q                 # 127 passed
 
 # 评测（真实调用模型和工具）
 uv run python -m evals.run_eval --repeat 3
@@ -251,7 +250,7 @@ CLI 传入 `input()`，Web 传入「暂停 SSE + POST /confirm」，评测传自
 ```
 agent-eg/
 ├── src/agent_eg/        # 核心包（agent/llm/tools/rag/server/mcp_server...）
-├── tests/               # 106 个单元测试
+├── tests/               # 127 个单元测试
 ├── evals/               # 32 个评测任务 + 执行器 + 失败分析
 ├── knowledge/           # 本地知识库（md/txt）
 ├── static/              # Web 前端（单文件 HTML）
@@ -266,7 +265,7 @@ agent-eg/
 - IP 定位只能到城市级，使用 VPN 时不准
 - 天气、搜索、网页抓取依赖公网服务，可能被限流或拒绝
 - 搜索通过抓取 360 结果页实现，页面改版会导致解析失效
-- RAG 需要约 6 GB 模型和 GPU；改文档后需手动删 `data/chroma` 重建
+- RAG 需要约 6 GB 模型和 GPU；重建索引会重新向量化全部文档，知识库很大时较慢
 - 评测只覆盖 32 个任务，未覆盖超长对话与复杂多步规划
 - MCP 的 `save_notes`/`read_notes` 使用子进程当前目录，CWD 由客户端决定
 
@@ -282,6 +281,6 @@ agent-eg/
 ## Roadmap
 
 - [ ] 精确 token 计数（替换字符数估算）
-- [ ] 知识库变更后自动重建索引
+- [ ] 增量重建索引（目前是全量重建）
 - [ ] 更多评测任务：超长对话、复杂多步规划
 - [ ] 录屏 demo 与技术博客

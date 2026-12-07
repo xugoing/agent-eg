@@ -35,11 +35,21 @@ BEIJING_GEO = {
     ]
 }
 
+# get_weather 现在取的是五日预报（daily），不是当前天气（current）
 CLEAR_WEATHER = {
-    "current": {
-        "temperature_2m": 10.5,
-        "weather_code": 0,
-        "wind_speed_10m": 3.9,
+    "daily": {
+        "time": [
+            "2026-12-06",
+            "2026-12-07",
+            "2026-12-08",
+            "2026-12-09",
+            "2026-12-10",
+        ],
+        "weather_code": [0, 1, 2, 61, 0],
+        "temperature_2m_max": [12.5, 13.0, 11.0, 9.5, 10.0],
+        "temperature_2m_min": [2.0, 3.5, 1.0, 0.5, -1.0],
+        "wind_speed_10m_max": [3.9, 5.0, 4.2, 6.1, 2.0],
+        "precipitation_sum": [0.0, 0.0, 0.0, 2.5, 0.0],
     }
 }
 
@@ -53,8 +63,21 @@ def test_weather_success(monkeypatch):
 
     assert "Beijing" in result
     assert "晴" in result
-    assert "10.5" in result
-    assert "3.9" in result
+    assert "12.5" in result   # 最高温
+    assert "2.0" in result    # 最低温
+    assert "3.9" in result    # 风速
+    assert "2026-12-10" in result  # 五天都列出来了
+
+
+def test_weather_reports_precipitation(monkeypatch):
+    monkeypatch.setattr(
+        tools.requests, "get", make_fake_get(BEIJING_GEO, CLEAR_WEATHER)
+    )
+
+    result = tools.get_weather("Beijing")
+
+    assert "2.5 mm" in result   # 第四天有降水
+    assert "小雨" in result     # weather_code 61
 
 
 def test_weather_unknown_city(monkeypatch):

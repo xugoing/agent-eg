@@ -1,4 +1,5 @@
 import inspect
+import re
 import os
 import time
 from typing import Annotated, get_args, get_origin, get_type_hints
@@ -21,7 +22,7 @@ GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 LOCATION_URL = "https://ipinfo.io/json"
 SEARCH_URL = "https://www.so.com/s"
-DANGEROUS_TOOLS = {"save_notes"} 
+DANGEROUS_TOOLS = {"save_notes", "save_knowledge"} 
 
 # Open-Meteo 返回的 weather_code 是 WMO 天气代码，这里翻成中文
 _WEATHER_CODES = {
@@ -79,6 +80,14 @@ def _weather_text(code: int) -> str:
     return _WEATHER_CODES.get(code, f"天气代码{code}")
 
 
+def _safe_filename(title: str) -> str:
+    """把标题转换成安全的文件名"""
+    name = re.sub(r'[\\/:*?"<>|\r\n\t]', "_", title)
+    name = name.strip().strip(".")
+    name = name[:50]
+    return name or f"note-{int(time.time())}"
+
+
 def tool(func):
     _TOOL_REGISTRY[func.__name__] = {
         "func": func,
@@ -115,7 +124,10 @@ def get_current_time() -> str:
 
 @tool
 def save_notes(content: Annotated[str, "需要追加的笔记内容"]) -> str:
-    """把内容直接追加到笔记文件并返回保存结果。不需要事先查询时间，也不需要先读取旧笔记。"""
+    """
+    把内容直接追加到笔记文件并返回保存结果。不需要事先查询时间，也不需要先读取旧笔记。
+    记一句话、一个待办，短内容。
+    """
     with open(NOTES_FILE, "a", encoding="utf-8") as f:
         f.write(f"{content}\n")
     return "保存成功"
@@ -290,6 +302,29 @@ def search_knowledge(query: Annotated[str, "需要检索的内容"]) -> str:
         )
     except Exception as e:
         return f"查询知识库失败:{e}"
+
+
+@tool
+def save_knowledge(
+    title: Annotated[str, "知识点标题，简洁明确，将作为文件名，例如 「Python GIL」"],
+    content: Annotated[str, "蒸馏后的 Markdown 知识内容，精炼、可独立阅读，不要客套话"],
+) -> str:
+    """
+    把对话中值得长期保留的知识蒸馏成结构化笔记，写入本地知识库 knowledge/notes/。
+    仅在用户明确要求「记住/沉淀/总结成知识」，或对话得出了值得长期复用的结论时使用。
+    单个事实、待办事项用 save_notes，不要用这个。
+    """
+    notes_dir = rag.KNOWLEDGE_DIR / "notes"
+    notes_dir.mkdir(parents=True, exist_ok=True)
+    path = notes_dir / f"{_safe_filename(title)}.md" 
+
+    if path.exists(): 
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(f"\n\n## {title}（{time.strftime('%Y-%m-%d %H:%M')}）\n\n{content.strip()}\n")
+    else:
+        path.write_text(f"# {title}\n\n{content.strip()}\n", encoding="utf-8")
+
+    return f"已保存到 knowledge / notes / {path.name}"
 
 
 TOOLS = [entry["schema"] for entry in _TOOL_REGISTRY.values()]

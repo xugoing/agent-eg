@@ -7,6 +7,8 @@
 生产环境传真模型，单元测试传假实现，这样测试不用加载 6GB 的模型。
 """
 import os
+import hashlib
+import json
 os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
 
 from pathlib import Path
@@ -28,10 +30,52 @@ DATA_DIR = Path(__file__).resolve().parents[2] / "data" / "chroma"
 KNOWLEDGE_DIR = Path(__file__).resolve().parents[2] / "knowledge"
 _HEADERS_TO_SPLIT_ON = [("#", "h1"), ("##", "h2"), ("###", "h3")]
 _SEPARATORS = ["\n\n", "\n", "。", "！", "？", "；", "，", " ", ""]
+STATE_FILE = DATA_DIR.parent / "index_state.json"
 
 _embedder = None
 _reranker = None
 _collection = None
+
+
+def _iter_docs(dir: Path) -> list[Path]:
+    res: list[Path] = []
+    for path in list(dir.glob("*.md")) + list(dir.glob("*.txt")):
+        res.append(path)
+    notes = dir / "notes"
+    if notes.exists():
+        for path in list(notes.glob("*.md")) + list(notes.glob("*.txt")):
+            res.append(path)
+    return sorted(res)
+
+
+def _manifest(dir: Path):
+    """建立知识库的hash"""
+    result = {}
+    for file in _iter_docs(dir):
+        rel = file.relative_to(dir).as_posix()
+        result[rel] = hashlib.sha256(file.read_bytes()).hexdigest()
+    return result
+
+
+def index_is_stale(dir = None, state_file = None) -> bool:
+    """判断索引是否需要重建"""
+    dir = dir or KNOWLEDGE_DIR
+    state_file = state_file or STATE_FILE
+    try:
+        saved = json.loads(state_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return True
+    return _manifest(dir) != saved
+
+
+def mark_index_built(dir = None, state_file = None) -> None:
+    dir = dir or KNOWLEDGE_DIR
+    state_file = state_file or STATE_FILE
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state_file.write_text(
+        json.dumps(_manifest(dir), ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
 
 
 def _get_embedder():
@@ -87,7 +131,7 @@ def load_documents(dir: Path, size: int = config.CHUNK_SIZE, overlap: int = conf
     splitter = _make_splitter(size, overlap)
     candidates = []
 
-    for file in list(dir.glob("*.md")) + list(dir.glob("*.txt")):
+    for file in _iter_docs(dir):
         text = file.read_text(encoding="utf-8")
         if not text.strip():
             continue
@@ -101,7 +145,8 @@ def load_documents(dir: Path, size: int = config.CHUNK_SIZE, overlap: int = conf
                 pieces.append(f"{path}：{piece}" if path else piece)
 
         for i, content in enumerate(pieces, start=1):
-            candidates.append({"source": f"{file.name}#{i}", "text": content})
+            rel = file.relative_to(dir).as_posix()
+            candidates.append({"source": f"{rel}#{i}", "text": content})
 
     return candidates
 
@@ -146,8 +191,8 @@ def search(
         reranker = _get_reranker() 
     if collection is None:
         collection = _get_collection()
-        if collection.count() == 0:
-            build_index(load_documents(KNOWLEDGE_DIR), collection, embedder)
+        if collection.count() == 0 or index_is_stale():
+            rebuild_index(collection, embedder)
 
     # 1. 召回：把查询编码成向量（注意加 BGE 前缀），交给向量库找最相似的一批
     query_embedding = embedder.encode([QUERY_INSTRUCTION + query])[0]
@@ -189,3 +234,18 @@ def build_index(chunks, collection, embedder):
     )
 
     return collection
+
+
+def rebuild_index(collection, embedder, dir = None, state_file = None) -> None:
+    """重新创建索引。"""
+    dir = dir or KNOWLEDGE_DIR
+    state_file = state_file or STATE_FILE
+
+    ids = collection.get()["ids"]
+    if ids:
+        collection.delete(ids=ids)
+
+    chunks = load_documents(dir)
+    build_index(chunks, collection, embedder)
+
+    mark_index_built(dir, state_file)
