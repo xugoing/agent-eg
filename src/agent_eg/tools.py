@@ -8,7 +8,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from agent_eg.retry import retry
-from agent_eg import rag
+from agent_eg import rag, config 
 
 import xml.etree.ElementTree as ET
 
@@ -23,6 +23,15 @@ FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 LOCATION_URL = "https://ipinfo.io/json"
 SEARCH_URL = "https://www.so.com/s"
 DANGEROUS_TOOLS = {"save_notes", "save_knowledge"} 
+_DEEPSEEK_BASE = config.BASE_URL.rstrip("/")
+SEARCH_API_URL = f"{_DEEPSEEK_BASE}/v1/tools/search"
+FETCH_API_URL = f"{_DEEPSEEK_BASE}/v1/tools/fetch"
+
+SEARCH_COUNT = 5
+SEARCH_TIMEOUT = 15
+FETCH_TIMEOUT = 20
+MAX_FETCH_CHARS = 4000
+RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
 
 # Open-Meteo 返回的 weather_code 是 WMO 天气代码，这里翻成中文
 _WEATHER_CODES = {
@@ -48,6 +57,34 @@ _WEATHER_CODES = {
     96: "雷暴伴小冰雹",
     99: "强雷暴伴大冰雹",
 }
+
+
+def _deepseek_headers() -> dict:
+    return {"Authorization": f"Bearer {config.API_KEY}"}
+
+
+def _api_error(resp) -> str:
+    try:
+        msg = resp.json()["error"]["message"]
+    except Exception:
+        msg = (resp.text or "")[:200]
+    return f"HTTP {resp.status_code} {msg}".strip()
+
+
+def _post_deepseek(url, payload, timeout):
+    for n in range(3):
+        resp = retry(
+            requests.post,
+            url,
+            json=payload,
+            timeout=timeout,
+            headers=_deepseek_headers(),
+        )
+        if resp.status_code not in RETRYABLE_STATUS:
+            return resp
+        if n < 2:
+            time.sleep(2 ** n)
+    return resp
 
 
 def _build_parameters(func) -> dict:
@@ -150,20 +187,19 @@ def read_notes() -> str:
 @tool
 def fetch_webpage(url: Annotated[str, "网页地址，当地址以 http:// 或 https:// 开头时使用"]) -> str:
     """抓取指定网页的正文文字。"""
+    if not url.startswith(("http://", "https://")) or len(url) > 8192:
+        return "抓取失败:URL 必须以 http:// 或 https:// 开头，且不超过 8192 字符"
+    
     try:
-        resp = retry(
-            requests.get, url, timeout=10, headers={"User-Agent": "Mozilla/5.0"}
-        )
-        resp.raise_for_status()  # 404/500 时抛异常
+        resp = _post_deepseek(FETCH_API_URL, {"url": url}, FETCH_TIMEOUT)
+        if resp.status_code != 200:
+            return f"抓取失败:{_api_error(resp)}"
 
-        resp.encoding = resp.apparent_encoding
+        content = (resp.json().get("content" or "") or "").strip()
+        if not content:
+            return "抓取失败：页面无可提取的正文"
 
-        soup = BeautifulSoup(resp.text, "html.parser")
-        for tag in soup(["script", "style"]):
-            tag.decompose()  # 删掉脚本和样式，它们不是正文
-        text = soup.get_text(separator="\n", strip=True)
-
-        return text[:4000]
+        return content[:MAX_FETCH_CHARS]
     except Exception as e:
         return f"抓取失败:{e}"
 
@@ -254,38 +290,28 @@ def search_web(query: Annotated[str, "需要搜索的信息，输入应尽量整
     """
     在互联网上搜索信息。当需要最新信息、用户明确要求搜索、或你不确定答案时使用。
     当一次搜索足够时不要重复搜索。
+    当使用该工具回答用户问题时，请附上引用内容的参考网址。
     """
     try:
-        resp = retry(
-            requests.get,
-            SEARCH_URL,
-            params={"q": query},
-            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
-            timeout=10,
+        resp = _post_deepseek(
+            SEARCH_API_URL,
+            {"query": query, "count": SEARCH_COUNT, "need_content": False},
+            SEARCH_TIMEOUT
         )
-        resp.raise_for_status()
+        if resp.status_code != 200:
+            return f"搜索失败:{_api_error(resp)}"
 
-        soup = BeautifulSoup(resp.text, "html.parser")
+        res = resp.json().get("results") or []
+        if not res:
+            return f"没有搜索到\"{query}\"的结果"
+
         lines = []
-
-        for li in soup.select("li.res-list"):
-            a = li.select_one("h3 a")
-            if not a:
-                continue
-
-            title = a.get_text(strip=True)
-            href = a.get("href") or ""
-            desc_el = li.select_one(".res-desc") or li.select_one(".res-rich")
-            desc = desc_el.get_text(" ", strip=True) if desc_el else ""
-
-            lines.append(f"{len(lines) + 1}. {title}\n   {href}\n   {desc[:150]}")
-            if len(lines) >= 5:
-                break
-
-        if not lines:
-            return f"没有搜索到「{query}」结果"
+        for i, r in enumerate(res, start=1):
+            summary = (r.get("summary") or r.get("snippet") or "").strip()[:200]
+            lines.append(
+                f"{i}. {r.get('title', '')}\n   {r.get('url', '')}\n   {summary}"
+            )
         return "\n".join(lines)
-    
     except Exception as e:
         return f"搜索失败:{e}"
 

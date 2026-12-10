@@ -9,6 +9,7 @@
 import os
 import hashlib
 import json
+import threading
 os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
 
 from pathlib import Path
@@ -32,6 +33,7 @@ _HEADERS_TO_SPLIT_ON = [("#", "h1"), ("##", "h2"), ("###", "h3")]
 _SEPARATORS = ["\n\n", "\n", "。", "！", "？", "；", "，", " ", ""]
 STATE_FILE = DATA_DIR.parent / "index_state.json"
 
+_rebuild_lock = threading.Lock()
 _embedder = None
 _reranker = None
 _collection = None
@@ -241,11 +243,15 @@ def rebuild_index(collection, embedder, dir = None, state_file = None) -> None:
     dir = dir or KNOWLEDGE_DIR
     state_file = state_file or STATE_FILE
 
-    ids = collection.get()["ids"]
-    if ids:
-        collection.delete(ids=ids)
+    with _rebuild_lock:
+        if collection.count() > 0 and not index_is_stale(dir, state_file):
+            return
 
-    chunks = load_documents(dir)
-    build_index(chunks, collection, embedder)
+        ids = collection.get()["ids"]
+        if ids:
+            collection.delete(ids=ids)
 
-    mark_index_built(dir, state_file)
+        chunks = load_documents(dir)
+        build_index(chunks, collection, embedder)
+
+        mark_index_built(dir, state_file)

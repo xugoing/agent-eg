@@ -1,85 +1,129 @@
+"""fetch_webpage 的测试：调用 DeepSeek Fetch API。
+
+接口约定：
+- POST {base_url}/v1/tools/fetch，Bearer 鉴权，请求体 {"url": ...}
+- 响应 {"title": ..., "content": Markdown 正文}
+- 404 表示页面没有可提取正文；403 表示被安全策略拒绝
+"""
+
 import requests
 
-from agent_eg import tools
+from agent_eg import config, tools
 
 
 class FakeResponse:
-    """假装成 requests 的响应对象，避免测试真的去联网"""
-
-    def __init__(self, text, status_code=200):
-        self.text = text
+    def __init__(self, payload, status_code=200):
+        self._payload = payload
         self.status_code = status_code
-        self.encoding = None
-        self.apparent_encoding = "utf-8"
+        self.text = str(payload)
 
-    def raise_for_status(self):
-        if self.status_code >= 400:
-            raise requests.HTTPError(f"{self.status_code} Client Error")
+    def json(self):
+        return self._payload
 
 
-def test_extracts_text_and_drops_scripts_and_styles(monkeypatch):
-    html = """
-    <html>
-      <head><style>body { color: red; }</style></head>
-      <body>
-        <h1>标题</h1>
-        <p>正文内容</p>
-        <script>var x = 1;</script>
-      </body>
-    </html>
-    """
-    monkeypatch.setattr(tools.requests, "get", lambda *a, **k: FakeResponse(html))
+def install_fake_post(monkeypatch, *responses):
+    calls = []
 
-    result = tools.fetch_webpage("https://example.com")
+    def fake_post(url, json=None, headers=None, timeout=None, **kwargs):
+        calls.append(
+            {"url": url, "json": json, "headers": headers, "timeout": timeout}
+        )
+        return responses[min(len(calls) - 1, len(responses) - 1)]
 
-    assert "标题" in result
-    assert "正文内容" in result
-    assert "var x = 1" not in result
-    assert "color: red" not in result
+    monkeypatch.setattr(tools.requests, "post", fake_post)
+    return calls
 
 
-def test_truncates_long_pages_to_4000_chars(monkeypatch):
-    html = "<p>" + "啊" * 5000 + "</p>"
-    monkeypatch.setattr(tools.requests, "get", lambda *a, **k: FakeResponse(html))
+PAGE = {"title": "示例文章", "content": "# 示例文章\n\n正文内容。"}
 
-    result = tools.fetch_webpage("https://example.com")
+
+def test_sends_url_to_fetch_api(monkeypatch):
+    calls = install_fake_post(monkeypatch, FakeResponse(PAGE))
+
+    tools.fetch_webpage("https://example.com/article")
+
+    call = calls[0]
+    assert call["url"].endswith("/v1/tools/fetch")
+    assert call["json"] == {"url": "https://example.com/article"}
+    assert call["headers"]["Authorization"].startswith("Bearer ")
+    assert call["timeout"] >= 10
+
+
+def test_returns_markdown_content(monkeypatch):
+    install_fake_post(monkeypatch, FakeResponse(PAGE))
+
+    result = tools.fetch_webpage("https://example.com/article")
+
+    assert "正文内容。" in result
+
+
+def test_truncates_long_content_to_4000_chars(monkeypatch):
+    install_fake_post(
+        monkeypatch, FakeResponse({"title": "长", "content": "啊" * 5000})
+    )
+
+    result = tools.fetch_webpage("https://example.com/long")
 
     assert len(result) == 4000
 
 
-def test_http_error_becomes_error_string(monkeypatch):
-    monkeypatch.setattr(
-        tools.requests, "get", lambda *a, **k: FakeResponse("", status_code=404)
+def test_rejects_non_http_url_without_calling_api(monkeypatch):
+    calls = install_fake_post(monkeypatch, FakeResponse(PAGE))
+
+    result = tools.fetch_webpage("file:///C:/Windows/win.ini")
+
+    assert result.startswith("抓取失败")
+    assert calls == []
+
+
+def test_rejects_too_long_url(monkeypatch):
+    calls = install_fake_post(monkeypatch, FakeResponse(PAGE))
+
+    result = tools.fetch_webpage("https://example.com/" + "a" * 9000)
+
+    assert result.startswith("抓取失败")
+    assert calls == []
+
+
+def test_404_becomes_error_string(monkeypatch):
+    install_fake_post(
+        monkeypatch,
+        FakeResponse({"error": {"message": "no content"}}, status_code=404),
     )
 
     result = tools.fetch_webpage("https://example.com/missing")
 
     assert result.startswith("抓取失败")
+    assert "404" in result
+
+
+def test_empty_content_becomes_error_string(monkeypatch):
+    install_fake_post(monkeypatch, FakeResponse({"title": "", "content": ""}))
+
+    result = tools.fetch_webpage("https://example.com/empty")
+
+    assert result.startswith("抓取失败")
 
 
 def test_network_failure_becomes_error_string(monkeypatch):
+    from agent_eg import retry
+
+    monkeypatch.setattr(retry.time, "sleep", lambda seconds: None)
+
     def boom(*args, **kwargs):
         raise requests.ConnectionError("连接超时")
 
-    monkeypatch.setattr(tools.requests, "get", boom)
+    monkeypatch.setattr(tools.requests, "post", boom)
 
     result = tools.fetch_webpage("https://example.com")
 
     assert result.startswith("抓取失败")
 
 
-def test_sends_user_agent_and_timeout(monkeypatch):
-    captured = {}
-
-    def fake_get(url, **kwargs):
-        captured["url"] = url
-        captured.update(kwargs)
-        return FakeResponse("<p>hi</p>")
-
-    monkeypatch.setattr(tools.requests, "get", fake_get)
+def test_uses_api_key_from_config_at_call_time(monkeypatch):
+    monkeypatch.setattr(config, "API_KEY", "sk-fetch-key")
+    calls = install_fake_post(monkeypatch, FakeResponse(PAGE))
 
     tools.fetch_webpage("https://example.com")
 
-    assert captured["url"] == "https://example.com"
-    assert captured["timeout"] == 10
-    assert "User-Agent" in captured["headers"]
+    assert calls[0]["headers"]["Authorization"] == "Bearer sk-fetch-key"

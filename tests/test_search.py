@@ -1,118 +1,172 @@
-"""search_web 的测试。
+"""search_web 的测试：调用 DeepSeek Search API。
 
-用假 HTML 代替真实搜索页，验证：
-- 两种摘要布局都能解析
-- 没有标题的卡片会被跳过
-- 结果最多 5 条
-- 空结果、网络错误、HTTP 错误都返回字符串而不是崩溃
+接口约定（来自官方文档）：
+- POST {base_url}/v1/tools/search
+- Bearer 鉴权，JSON 请求体 {query, count, need_content}
+- 响应 {"results": [{title, url, snippet, summary, ...}]}
+- 408 / 429 / 5xx 可重试；其它 4xx 不重试
 """
 
 import requests
 
-from agent_eg import retry, tools
+from agent_eg import config, retry, tools
 
 
 class FakeResponse:
-    def __init__(self, text, status_code=200):
-        self.text = text
+    def __init__(self, payload, status_code=200):
+        self._payload = payload
         self.status_code = status_code
+        self.text = str(payload)
 
-    def raise_for_status(self):
-        if self.status_code >= 400:
-            raise requests.HTTPError(f"{self.status_code} Client Error")
-
-
-SAMPLE_HTML = """
-<html><body><ul>
-  <li class="res-list">
-    <h3><a href="https://a.example.com">标题A</a></h3>
-    <p class="res-desc">摘要A</p>
-  </li>
-  <li class="res-list">
-    <h3><a href="https://b.example.com">标题B</a></h3>
-    <div class="res-rich">摘要B</div>
-  </li>
-  <li class="res-list">
-    <div class="weather-card">没有标题的卡片</div>
-  </li>
-</ul></body></html>
-"""
+    def json(self):
+        return self._payload
 
 
-def install_fake_get(monkeypatch, response):
-    captured = {}
+def install_fake_post(monkeypatch, *responses):
+    """按顺序返回假响应，calls 记录每次请求"""
+    calls = []
 
-    def fake_get(url, **kwargs):
-        captured["url"] = url
-        captured.update(kwargs)
-        return response
+    def fake_post(url, json=None, headers=None, timeout=None, **kwargs):
+        calls.append(
+            {"url": url, "json": json, "headers": headers, "timeout": timeout}
+        )
+        return responses[min(len(calls) - 1, len(responses) - 1)]
 
-    monkeypatch.setattr(tools.requests, "get", fake_get)
-    return captured
-
-
-def test_parses_both_description_layouts(monkeypatch):
-    install_fake_get(monkeypatch, FakeResponse(SAMPLE_HTML))
-
-    result = tools.search_web("合肥天气")
-
-    assert "标题A" in result
-    assert "摘要A" in result
-    assert "标题B" in result
-    assert "摘要B" in result
-    # 没有 h3 的卡片要跳过
-    assert "没有标题的卡片" not in result
+    monkeypatch.setattr(tools.requests, "post", fake_post)
+    return calls
 
 
-def test_returns_at_most_five_results(monkeypatch):
-    items = "".join(
-        f'<li class="res-list"><h3><a href="https://{i}.example.com">标题{i}</a></h3>'
-        f'<p class="res-desc">摘要{i}</p></li>'
-        for i in range(7)
-    )
-    install_fake_get(monkeypatch, FakeResponse(f"<html><ul>{items}</ul></html>"))
+RESULTS = {
+    "results": [
+        {
+            "title": "标题A",
+            "url": "https://a.example.com",
+            "snippet": "短摘要A",
+            "summary": "长摘要A",
+            "rerank_score": 2.4,
+        },
+        {
+            "title": "标题B",
+            "url": "https://b.example.com",
+            "snippet": "短摘要B",
+            "summary": "",
+        },
+    ]
+}
+
+
+def test_sends_query_to_search_api(monkeypatch):
+    calls = install_fake_post(monkeypatch, FakeResponse(RESULTS))
+
+    tools.search_web("合肥天气")
+
+    call = calls[0]
+    assert call["url"].endswith("/v1/tools/search")
+    assert call["json"] == {"query": "合肥天气", "count": 5, "need_content": False}
+    assert call["headers"]["Authorization"].startswith("Bearer ")
+    assert call["timeout"] >= 10
+
+
+def test_uses_api_key_from_config_at_call_time(monkeypatch):
+    monkeypatch.setattr(config, "API_KEY", "sk-test-123")
+    calls = install_fake_post(monkeypatch, FakeResponse(RESULTS))
+
+    tools.search_web("test")
+
+    assert calls[0]["headers"]["Authorization"] == "Bearer sk-test-123"
+
+
+def test_formats_results(monkeypatch):
+    install_fake_post(monkeypatch, FakeResponse(RESULTS))
 
     result = tools.search_web("test")
 
-    assert "标题4" in result
-    assert "标题5" not in result
+    assert "1. 标题A" in result
+    assert "https://a.example.com" in result
+    assert "长摘要A" in result
+    # summary 为空时退回 snippet
+    assert "2. 标题B" in result
+    assert "短摘要B" in result
 
 
-def test_no_results(monkeypatch):
-    install_fake_get(monkeypatch, FakeResponse("<html><body>什么都没有</body></html>"))
+def test_truncates_long_summary(monkeypatch):
+    payload = {
+        "results": [
+            {"title": "长", "url": "https://x.example.com", "summary": "啊" * 500}
+        ]
+    }
+    install_fake_post(monkeypatch, FakeResponse(payload))
+
+    result = tools.search_web("test")
+
+    assert "啊" * 500 not in result
+    assert "啊" * 200 in result
+
+
+def test_empty_results(monkeypatch):
+    install_fake_post(monkeypatch, FakeResponse({"results": []}))
 
     result = tools.search_web("不存在的关键词")
 
     assert result.startswith("没有搜索到")
 
 
-def test_http_error_becomes_error_string(monkeypatch):
-    install_fake_get(monkeypatch, FakeResponse("", status_code=403))
+def test_http_error_includes_api_message(monkeypatch):
+    payload = {"error": {"message": "Invalid API key", "type": "invalid_request_error"}}
+    install_fake_post(monkeypatch, FakeResponse(payload, status_code=401))
 
     result = tools.search_web("test")
 
     assert result.startswith("搜索失败")
+    assert "Invalid API key" in result
+    assert "401" in result
+
+
+def test_retries_on_429_then_succeeds(monkeypatch):
+    monkeypatch.setattr(tools.time, "sleep", lambda seconds: None)
+    calls = install_fake_post(
+        monkeypatch,
+        FakeResponse({"error": {"message": "rate limited"}}, status_code=429),
+        FakeResponse(RESULTS),
+    )
+
+    result = tools.search_web("test")
+
+    assert len(calls) == 2
+    assert "标题A" in result
+
+
+def test_gives_up_after_three_attempts_on_5xx(monkeypatch):
+    monkeypatch.setattr(tools.time, "sleep", lambda seconds: None)
+    calls = install_fake_post(
+        monkeypatch, FakeResponse({"error": {"message": "boom"}}, status_code=500)
+    )
+
+    result = tools.search_web("test")
+
+    assert len(calls) == 3
+    assert result.startswith("搜索失败")
+
+
+def test_does_not_retry_on_400(monkeypatch):
+    monkeypatch.setattr(tools.time, "sleep", lambda seconds: None)
+    calls = install_fake_post(
+        monkeypatch, FakeResponse({"error": {"message": "bad"}}, status_code=400)
+    )
+
+    tools.search_web("test")
+
+    assert len(calls) == 1
 
 
 def test_network_failure_becomes_error_string(monkeypatch):
-    # 不真的 sleep，否则三次重试要等 3 秒
     monkeypatch.setattr(retry.time, "sleep", lambda seconds: None)
 
     def boom(*args, **kwargs):
         raise requests.ConnectionError("连接失败")
 
-    monkeypatch.setattr(tools.requests, "get", boom)
+    monkeypatch.setattr(tools.requests, "post", boom)
 
     result = tools.search_web("test")
 
     assert result.startswith("搜索失败")
-
-
-def test_sends_query_and_user_agent(monkeypatch):
-    captured = install_fake_get(monkeypatch, FakeResponse(SAMPLE_HTML))
-
-    tools.search_web("合肥天气")
-
-    assert captured["params"]["q"] == "合肥天气"
-    assert captured["timeout"] == 10
-    assert "User-Agent" in captured["headers"]
