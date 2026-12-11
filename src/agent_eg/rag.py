@@ -216,6 +216,7 @@ def search(
     results = rerank(query, candidates, reranker, top_k)
     return [r for r in results if r["score"] >= config.RAG_MIN_SCORE]
 
+
 def build_index(chunks, collection, embedder):
     """把切好的块编码成向量，写进 chromadb 集合（建索引）。
 
