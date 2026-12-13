@@ -1,0 +1,49 @@
+[project]
+name = "agent-eg"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "xugoing", email = "3224809832@qq.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "beautifulsoup4>=4.15.0",
+    "chromadb>=1.5.9",
+    "fastapi>=0.165.0",
+    "langchain>=1.4.7",
+    "langchain-deepseek>=1.1.1",
+    "langchain-text-splitters>=1.2.0",
+    "mcp>=2.3.0",
+    "openai>=3.39.0",
+    "requests>=2.34.2",
+    "sentence-transformers>=6.3.0",
+    "torch>=2.7",
+    "uvicorn>=0.54.0",
+]
+
+[project.scripts]
+agent-eg = "agent_eg.main:main"
+agent-server = "agent_eg.server:main"
+agent-mcp = "agent_eg.mcp_server:main"
+
+[build-system]
+requires = ["uv_build>=0.13.6,<0.14.0"]
+build-backend = "uv_build"
+
+# torch 必须用 cu128（Blackwell RTX 5060 需要 CUDA 12.8+），
+# 否则 PyPI 默认给 CPU 版，GPU 跑不起来。
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[dependency-groups]
+dev = [
+    "httpx>=0.28.1",
+    "pytest>=9.2.0",
+    "ruff>=0.17.3",
+]
