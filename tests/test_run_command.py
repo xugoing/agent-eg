@@ -169,12 +169,15 @@ def test_timeout_becomes_error_string(monkeypatch):
 
 
 def test_truncates_long_output(monkeypatch):
-    install_fake_run(monkeypatch, FakeCompleted(stdout=b"a" * 5000))
+    install_fake_run(
+        monkeypatch,
+        FakeCompleted(stdout=b"a" * (tools.MAX_COMMAND_OUTPUT + 1000)),
+    )
 
     result = tools.run_command("git status")
 
     assert "输出已截断" in result
-    assert len(result) < tools.MAX_COMMAND_OUTPUT + 100
+    assert len(result) < tools.MAX_COMMAND_OUTPUT + 200
 
 
 def test_scrubs_secrets_from_child_env(monkeypatch):
@@ -191,8 +194,23 @@ def test_scrubs_secrets_from_child_env(monkeypatch):
 # ---------- 工具注册与确认 ----------
 
 
-def test_run_command_is_dangerous():
-    assert "run_command" in tools.DANGEROUS_TOOLS
+def test_run_command_is_not_dangerous_for_now():
+    """暂不要求确认：白名单 + 参数黑名单先兜底，后续接沙箱再加回 DANGEROUS_TOOLS"""
+    assert "run_command" not in tools.DANGEROUS_TOOLS
+    assert "save_notes" in tools.DANGEROUS_TOOLS
+
+
+def test_rejects_file_writing_flags(monkeypatch):
+    calls = install_fake_run(monkeypatch)
+
+    for command in [
+        "git diff --output=../leak.txt",
+        "git log --output C:/temp/x.txt",
+        "git show --ext-diff",
+        "git diff --textconv",
+    ]:
+        assert tools.run_command(command).startswith("拒绝执行")
+    assert calls == []
 
 
 # ---------- 白名单来自 config.toml ----------

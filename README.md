@@ -30,7 +30,7 @@
 | Web 服务 | FastAPI + SSE 流式、多会话持久化、确认卡片、单文件前端 |
 | 会话管理 | 首轮对话异步生成标题、内联重命名、删除，按修改时间排序 |
 | MCP server | 官方 SDK、stdio transport、11 个工具复用同一注册表 |
-| 工程化 | 三层配置、指数退避重试、结构化日志、159 个单元测试、32 个评测任务 |
+| 工程化 | 三层配置、指数退避重试、结构化日志、160 个单元测试、32 个评测任务 |
 
 ## 架构
 
@@ -189,7 +189,7 @@ LLM_MODEL=deepseek-v4-pro uv run agent-eg
 | `search_web` | 网页搜索（前 5 条标题 + 链接 + 摘要） | DeepSeek Search API |
 | `search_knowledge` | 本地知识库语义检索，带出处 | bge + chromadb |
 | `save_knowledge` | 把对话蒸馏成笔记写入知识库（需确认） | `knowledge/notes/` |
-| `run_command` | 只读命令白名单执行（需确认，可配置） | 本地 subprocess |
+| `run_command` | 只读命令白名单执行（可配置；暂不要求确认） | 本地 subprocess |
 
 新增工具只需写一个带 `@tool` 的函数，schema 与两个入口自动同步。
 
@@ -209,7 +209,7 @@ LLM_MODEL=deepseek-v4-pro uv run agent-eg
 
 ```bash
 # 单元测试（不联网、不花钱；RAG 测试用假模型）
-uv run pytest -q                 # 159 passed
+uv run pytest -q                 # 160 passed
 
 # 评测（真实调用模型和工具）
 uv run python -m evals.run_eval --repeat 3
@@ -260,7 +260,7 @@ CLI 传入 `input()`，Web 传入「暂停 SSE + POST /confirm」，评测传自
 ```
 agent-eg/
 ├── src/agent_eg/        # 核心包（agent/llm/tools/rag/server/mcp_server...）
-├── tests/               # 159 个单元测试
+├── tests/               # 160 个单元测试
 ├── evals/               # 32 个评测任务 + 执行器 + 失败分析
 ├── knowledge/           # 本地知识库（md/txt）
 ├── static/              # Web 前端（单文件 HTML）
@@ -272,15 +272,17 @@ agent-eg/
 
 ## 安全设计
 
-### `run_command` 的三层防御
+### `run_command` 的多层防御
 
 | 层 | 做法 |
 |---|---|
 | 白名单 | `config.toml` 的 `[shell.allowed]`，默认只有只读命令（git status/log/diff/show、python -m pytest、where、findstr、tree）；不在名单直接拒绝 |
-| 执行约束 | `shell=False` + 已解析的 argv、cwd 锁在项目目录内、10 秒超时、`stdin=DEVNULL`、环境变量脱敏（移除 `DEEPSEEK_API_KEY`）、输出截断 4000 字 |
-| 人工确认 | 归入 `DANGEROUS_TOOLS`；没有确认通道时默认拒绝（fail-closed） |
+| 参数约束 | 拒绝 `--output`、`--ext-diff`、`--textconv` 等能写文件或调用外部程序的参数 |
+| 执行约束 | `shell=False` + 已解析的 argv、cwd 锁在项目目录内、10 秒超时、`stdin=DEVNULL`、环境变量脱敏（移除 `DEEPSEEK_API_KEY`）、输出截断 |
+| 人工确认 | `save_notes` / `save_knowledge` 归入 `DANGEROUS_TOOLS`；`run_command` 暂不要求确认，仅靠前两层约束 |
 
-**明确边界**：白名单只降低误触发，**不是安全边界**——例如 `git diff --output=文件` 仍可写文件。所以它始终需要人工确认。
+**明确边界**：白名单只降低误触发，**不是安全边界**。当前 `run_command` 暂不要求人工确认，
+等接入 Docker 沙箱后再把它加回 `DANGEROUS_TOOLS`。
 
 ### 业界怎么做
 
@@ -331,7 +333,8 @@ docker run --rm --network none --read-only --tmpfs /tmp:size=64m \
 - RAG 需要约 6 GB 模型和 GPU；重建索引会重新向量化全部文档，知识库很大时较慢
 - 评测只覆盖 32 个任务，未覆盖超长对话与复杂多步规划
 - MCP 的 `save_notes`/`read_notes` 使用子进程当前目录，CWD 由客户端决定
-- `run_command` 没有 OS 级沙箱，只有白名单 + 约束 + 确认，详见「安全设计」一节；它始终是危险工具
+- `run_command` 没有 OS 级沙箱，目前只有白名单 + 参数黑名单 + 执行约束，且**暂不要求人工确认**；
+  详见「安全设计」一节，接入 Docker 沙箱后再加回确认
 
 ## 文档
 

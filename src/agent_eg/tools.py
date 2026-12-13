@@ -33,8 +33,8 @@ MAX_FETCH_CHARS = 4000
 RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-COMMAND_TIMEOUT = 10
-MAX_COMMAND_OUTPUT = 4000
+COMMAND_TIMEOUT = 60
+MAX_COMMAND_OUTPUT = 6000
 
 _SECRET_ENV = {"DEEPSEEK_API_KEY"}
 
@@ -42,6 +42,9 @@ _SECRET_ENV = {"DEEPSEEK_API_KEY"}
 SHELL_METACHARS = set("|&;><`$\n\r")
 
 DANGEROUS_TOOLS = {"save_notes", "save_knowledge", "run_command"}
+
+# run_command 白名单内的命令仍可能借这些参数写文件/执行外部程序
+FORBIDDEN_ARGS = ("--output", "--ext-diff", "--textconv")
 
 # Open-Meteo 返回的 weather_code 是 WMO 天气代码，这里翻成中文
 _WEATHER_CODES = {
@@ -182,6 +185,10 @@ def _check_command(command: str) -> tuple[list[str] | None, str]:
     if not any(tuple(argv[1:1 + len(p)]) == p for p in prefixes):
         return None, f"拒绝执行:不允许的子命令 {' '.join(argv)}"
 
+    for arg in argv[1:]:
+        if any(arg.startswith(bad) for bad in FORBIDDEN_ARGS):
+            return None, f"拒绝执行：参数 {arg} 不允许"
+
     return argv, ""
 
 
@@ -255,7 +262,7 @@ def run_command(
         body = stdout or (f"[stderr]\n{stderr}" if stderr else "（无输出）")
 
     if len(body) > MAX_COMMAND_OUTPUT:
-        body = body[:MAX_COMMAND_OUTPUT] + "\n…（输出已截断）"
+        body = body[:MAX_COMMAND_OUTPUT] + f"\n…（后面的输出已截断,原始输出{len(body)}字符）"
 
     return f"exit_code: {completed.returncode}\n{body}"
 
